@@ -1,34 +1,45 @@
 # ZZMM-POS
 
-## AUTH 第一阶段 · 账号登录与员工创建
+A small Java backend for a point-of-sale system. I built it to practice Spring Boot and SQL by implementing staff sign-in, session management, and employee account creation.
 
-2026-12-12 已通过 PostgreSQL 店长登录与会话集成测试。店长和员工只输入账号即可登录，后端从 PostgreSQL 读取角色，并在服务端保存会话。
+**Java 21 · Spring Boot · Spring JDBC · PostgreSQL · Gradle**
 
-**使用限制**　知道店长账号的人就可以取得店长权限。该版本仅适合本地演示，不能用于需要核验操作人身份的真实收银环境。
+## How it works
 
-## PostgreSQL 配置与验收
+The [controller](backend/src/main/java/com/pos/backend/auth/AuthController.java) handles HTTP requests and stores the signed-in account in `HttpSession`. The [service](backend/src/main/java/com/pos/backend/auth/AuthService.java) validates usernames and checks that only managers can create employees. The [repository](backend/src/main/java/com/pos/backend/auth/AuthRepository.java) runs parameterized SQL with `JdbcTemplate`.
 
-详见 [数据库说明](数据库.md)，包含本机连接配置、账号表结构、初始化脚本和排查步骤。员工创建目前通过了内存仓库测试，真实数据库写入仍需单独验证。
+Two requests can try to create the same username at the same time. A PostgreSQL `UNIQUE` constraint and `INSERT ... ON CONFLICT DO NOTHING` let the database handle that race in one statement. The API returns `201 Created` for a new account and `409 Conflict` for a duplicate.
 
-## 接口与会话
+## API
 
-请求体使用 `application/json`。登录成功后，客户端在后续请求中携带同一个会话 Cookie。登录和查询当前账号都只返回 `id`、`username` 和 `role`。
+| Method | Endpoint | Purpose |
+| --- | --- | --- |
+| POST | `/api/auth/login` | Start a session with an existing username |
+| GET | `/api/auth/me` | Get the current account and role |
+| POST | `/api/employees` | Create an employee account as a manager |
+| POST | `/api/auth/logout` | End the session |
 
-| 接口 | 请求体 | 成功 | 其他结果 |
-| --- | --- | --- | --- |
-| `POST /api/auth/login` | `{"username":"admin"}` | 200，建立新会话 | 401 账号无效或不存在 |
-| `GET /api/auth/me` | 无 | 200，返回会话中的账号 | 401 未登录或会话已失效 |
-| `POST /api/employees` | `{"username":"alice"}` | 201，创建员工 | 400 账号无效，401 未登录，403 非店长，409 账号已存在 |
-| `POST /api/auth/logout` | 无 | 204，注销会话 | 未登录时同样返回 204 |
+Sign-in uses a username only. Anyone who knows a manager's username can access that role, so this demo is for local use only.
 
-- 登录请求进入控制器后先注销旧会话。切换账号失败时，原店长权限也会失效。缺少必需请求体或 JSON 语法错误时，框架在进入控制器前返回 400。
-- `AuthService` 检查店长权限，`AuthRepository` 将新账号角色固定为 `EMPLOYEE`。数据库通过唯一约束和 `ON CONFLICT` 处理并发重名。
-- 登录和创建员工时，数据库资源不可用返回 503，其他数据访问异常返回 500。查询当前账号和退出不访问数据库。直接修改数据库角色后，已有会话仍使用登录时的角色，需退出再登录才能刷新。
+## Run locally
 
-## 验收步骤
+Install JDK 21 and PostgreSQL. Create a PostgreSQL login named `zzmm_pos` and a database of the same name owned by that login. From the project root, run the [setup script](backend/sql/init-auth.sql) to create the account table and seed the `admin` manager account.
 
-1. 在 `backend` 目录运行 `.\gradlew.bat test`。接口测试使用内存仓库，另有 Spring 上下文启动测试。
-2. 在 `backend` 目录运行 `.\gradlew.bat postgresTest --rerun-tasks`，验证真实数据库登录与会话。手动验收员工写入时，启动后端，用店长账号登录，查询当前账号并确认角色为 `MANAGER`。
-3. 创建一个未使用的员工账号，重复创建应返回 409。在数据库中查询该账号，确认只有一行且角色为 `EMPLOYEE`。
-4. 在同一客户端切换为该员工，再次创建员工应返回 403。退出后查询当前账号应返回 401。
-5. 重新登录店长，再切换到不存在的账号。登录和随后查询当前账号都应返回 401。
+```powershell
+psql -h localhost -U zzmm_pos -d zzmm_pos -v ON_ERROR_STOP=1 -f backend/sql/init-auth.sql
+```
+
+Set `POS_DB_PASSWORD` in your environment or in the Git-ignored file `backend/pos-local.properties` using `POS_DB_PASSWORD=your_database_password`. Then start the API.
+
+```powershell
+cd backend
+.\gradlew.bat bootRun
+```
+
+In a second PowerShell window, sign in and reuse the session to check the manager's role.
+
+```powershell
+$api = 'http://localhost:8080/api'
+Invoke-RestMethod "$api/auth/login" -Method Post -ContentType 'application/json' -Body '{"username":"admin"}' -SessionVariable pos
+Invoke-RestMethod "$api/auth/me" -WebSession $pos
+```

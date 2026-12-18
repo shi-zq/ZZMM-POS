@@ -1,2 +1,6 @@
 /frontend/
 /backend/src/test/
+
+# Keep only the root README in version control.
+*.[mM][dD]
+!/README.md
